@@ -65,7 +65,7 @@ public class Transfer {
     @Column(name = "updated_at", nullable = false)
     private OffsetDateTime updatedAt;
 
-    protected Transfer(){
+    public Transfer(){
     }
 
     public UUID getId() {

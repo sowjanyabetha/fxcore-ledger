@@ -47,7 +47,7 @@ public class Account {
     @Column(name = "created_at", nullable = false, updatable = false)
     private OffsetDateTime createdAt;
 
-    protected Account() {
+    public Account() {
     }
 
     public UUID getId() {
