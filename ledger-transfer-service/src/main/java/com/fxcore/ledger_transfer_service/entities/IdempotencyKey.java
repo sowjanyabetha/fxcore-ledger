@@ -2,10 +2,7 @@ package com.fxcore.ledger_transfer_service.entities;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
-import jakarta.persistence.FetchType;
 import jakarta.persistence.Id;
-import jakarta.persistence.JoinColumn;
-import jakarta.persistence.ManyToOne;
 import jakarta.persistence.Table;
 
 import java.time.OffsetDateTime;
@@ -25,9 +22,8 @@ public class IdempotencyKey {
     @Column(name = "request_hash", length = 128, nullable = false)
     private String requestHash;
 
-    @ManyToOne(fetch = FetchType.LAZY)
-    @JoinColumn(name = "transfer_id")
-    private Transfer transfer;
+    @Column(name = "transfer_id")
+    private UUID transferId;
 
     @Column(name = "response_status")
     private Integer responseStatus;
@@ -68,12 +64,12 @@ public class IdempotencyKey {
         this.requestHash = requestHash;
     }
 
-    public Transfer getTransfer() {
-        return transfer;
+    public UUID getTransferId() {
+        return transferId;
     }
 
-    public void setTransfer(Transfer transfer) {
-        this.transfer = transfer;
+    public void setTransferId(UUID transferId) {
+        this.transferId = transferId;
     }
 
     public Integer getResponseStatus() {
