@@ -52,6 +52,11 @@ public class TransferService {
 
         validateRequest(request);
 
+        if (ownerId == null) {
+            throw new AccountAccessDeniedException(
+                    "Account owner identity is required");
+        }
+
         String key = request.idempotencyKey();
 
         String requestHash = RequestHashUtil.generateHash(request);
@@ -74,21 +79,47 @@ public class TransferService {
             );
         }
 
-       Account sourceAccount = accountsRepository
-               .findById(request.fromAccountId())
-               .orElseThrow(() -> new ResourceNotFoundException("Source account not found"));
+        UUID fromAccountId = request.fromAccountId();
+        UUID toAccountId = request.toAccountId();
+
+        boolean sourceFirst = fromAccountId.compareTo(toAccountId) < 0;
+
+        UUID firstAccountId = sourceFirst
+                ? fromAccountId
+                : toAccountId;
+
+        UUID secondAccountId = sourceFirst
+                ? toAccountId
+                : fromAccountId;
+
+        Account firstAccount = accountsRepository
+                .findByIdForUpdate(firstAccountId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Account not found: " + firstAccountId));
+
+        Account secondAccount = accountsRepository
+                .findByIdForUpdate(secondAccountId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Account not found: " + secondAccountId));
+
+       Account sourceAccount = sourceFirst
+               ? firstAccount
+               : secondAccount;
+
+        Account targetAccount = sourceFirst
+                ? secondAccount
+                : firstAccount;
 
         validateSourceAccount(sourceAccount, request, ownerId);
-
-        Account targetAccount = accountsRepository
-                .findById(request.toAccountId())
-                .orElseThrow(() -> new ResourceNotFoundException("Target account not found"));
 
         validateTargetAccount(targetAccount, request);
 
         validateAvailableBalance(sourceAccount, request.sourceAmount());
 
         Transfer transfer = createTransfer(request);
+
+        reserveFunds(sourceAccount, request.sourceAmount());
+
         Transfer savedTransfer = transferRepository.saveAndFlush(transfer);
         TransferResponse response =  buildTransferResponse(savedTransfer);
 
@@ -99,6 +130,21 @@ public class TransferService {
         );
 
         return response;
+    }
+
+    private void reserveFunds(Account sourceAccount, Long sourceAmount) {
+
+        long newAvailableBalance =
+                sourceAccount.getAvailableBalance() - sourceAmount;
+
+        long newReservedBalance =
+                Math.addExact(
+                        sourceAccount.getReservedBalance(),
+                        sourceAmount
+                );
+
+        sourceAccount.setAvailableBalance(newAvailableBalance);
+        sourceAccount.setReservedBalance(newReservedBalance);
     }
 
     private Transfer createTransfer(TransferRequest request) {
@@ -152,6 +198,11 @@ public class TransferService {
 
     private void validateRequest(TransferRequest request){
 
+        if (request == null) {
+            throw new InvalidTransferException(
+                    "Transfer request is required");
+        }
+
         if (request.idempotencyKey() == null ||
                 request.idempotencyKey().isBlank() ||
                 request.idempotencyKey().length() > 120) {
@@ -186,6 +237,15 @@ public class TransferService {
 
             throw new InvalidTransferException(
                     "FX rate must be greater than zero");
+        }
+
+        BigDecimal fxRate = request.fxRate().stripTrailingZeros();
+
+        if (fxRate.scale() > 8 ||
+                fxRate.precision() - fxRate.scale() > 11) {
+
+            throw new InvalidTransferException(
+                    "FX rate exceeds supported precision");
         }
 
         if (request.sourceCurrency().equals(request.targetCurrency())
@@ -311,6 +371,7 @@ public class TransferService {
         }
         return getStoredResponse(existingKey);
     }
+
 
     private TransferResponse buildTransferResponse(Transfer transfer) {
 
