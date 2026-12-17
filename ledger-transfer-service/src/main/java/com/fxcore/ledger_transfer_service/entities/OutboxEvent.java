@@ -1,12 +1,9 @@
 package com.fxcore.ledger_transfer_service.entities;
 
+import com.fxcore.ledger_transfer_service.Enums.AggregateType;
+import com.fxcore.ledger_transfer_service.Enums.EventType;
 import com.fxcore.ledger_transfer_service.Enums.OutboxStatus;
-import jakarta.persistence.Column;
-import jakarta.persistence.Entity;
-import jakarta.persistence.EnumType;
-import jakarta.persistence.Enumerated;
-import jakarta.persistence.Id;
-import jakarta.persistence.Table;
+import jakarta.persistence.*;
 
 import org.hibernate.annotations.JdbcTypeCode;
 import org.hibernate.type.SqlTypes;
@@ -22,14 +19,24 @@ public class OutboxEvent {
     @Column(name = "id", nullable = false)
     private UUID id;
 
-    @Column(name = "aggregate_type", length = 50, nullable = false)
-    private String aggregateType;
+    @Enumerated(EnumType.STRING)
+    @Column(
+            name = "aggregate_type",
+            length = 50,
+            nullable = false
+    )
+    private AggregateType aggregateType;
 
     @Column(name = "aggregate_id", nullable = false)
     private UUID aggregateId;
 
-    @Column(name = "event_type", length = 80, nullable = false)
-    private String eventType;
+    @Enumerated(EnumType.STRING)
+    @Column(
+            name = "event_type",
+            length = 80,
+            nullable = false
+    )
+    private EventType eventType;
 
     @JdbcTypeCode(SqlTypes.JSON)
     @Column(name = "payload", columnDefinition = "jsonb", nullable = false)
@@ -39,7 +46,11 @@ public class OutboxEvent {
     private String correlationId;
 
     @Enumerated(EnumType.STRING)
-    @Column(name = "status", length = 20, nullable = false)
+    @Column(
+            name = "status",
+            length = 20,
+            nullable = false
+    )
     private OutboxStatus status = OutboxStatus.PENDING;
 
     @Column(name = "created_at", nullable = false)
@@ -47,6 +58,15 @@ public class OutboxEvent {
 
     @Column(name = "published_at")
     private OffsetDateTime publishedAt;
+
+    @Column(name = "retry_count", nullable = false)
+    private int retryCount = 0;
+
+    @Column(name = "next_retry_at", nullable = false)
+    private OffsetDateTime nextRetryAt;
+
+    @Column(name = "last_error", columnDefinition = "TEXT")
+    private String lastError;
 
     public OutboxEvent() {
     }
@@ -59,11 +79,11 @@ public class OutboxEvent {
         this.id = id;
     }
 
-    public String getAggregateType() {
+    public AggregateType getAggregateType() {
         return aggregateType;
     }
 
-    public void setAggregateType(String aggregateType) {
+    public void setAggregateType(AggregateType aggregateType) {
         this.aggregateType = aggregateType;
     }
 
@@ -75,11 +95,11 @@ public class OutboxEvent {
         this.aggregateId = aggregateId;
     }
 
-    public String getEventType() {
+    public EventType getEventType() {
         return eventType;
     }
 
-    public void setEventType(String eventType) {
+    public void setEventType(EventType eventType) {
         this.eventType = eventType;
     }
 
@@ -121,6 +141,41 @@ public class OutboxEvent {
 
     public void setPublishedAt(OffsetDateTime publishedAt) {
         this.publishedAt = publishedAt;
+    }
+
+    public int getRetryCount() {
+        return retryCount;
+    }
+
+    public void setRetryCount(int retryCount) {
+        this.retryCount = retryCount;
+    }
+
+    public OffsetDateTime getNextRetryAt() {
+        return nextRetryAt;
+    }
+
+    public void setNextRetryAt(OffsetDateTime nextRetryAt) {
+        this.nextRetryAt = nextRetryAt;
+    }
+
+    public String getLastError() {
+        return lastError;
+    }
+
+    public void setLastError(String lastError) {
+        this.lastError = lastError;
+    }
+
+    @PrePersist
+    public void prePersist() {
+        if (createdAt == null) {
+            createdAt = OffsetDateTime.now();
+        }
+
+        if (nextRetryAt == null) {
+            nextRetryAt = createdAt;
+        }
     }
 }
 

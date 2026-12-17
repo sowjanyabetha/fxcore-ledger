@@ -1,13 +1,12 @@
 package com.fxcore.ledger_transfer_service.service;
 
-import com.fxcore.ledger_transfer_service.Enums.AccountStatus;
-import com.fxcore.ledger_transfer_service.Enums.RiskStatus;
-import com.fxcore.ledger_transfer_service.Enums.TransferStatus;
+import com.fxcore.ledger_transfer_service.Enums.*;
 import com.fxcore.ledger_transfer_service.dtos.TransferRequest;
 import com.fxcore.ledger_transfer_service.dtos.TransferResponse;
 import com.fxcore.ledger_transfer_service.entities.Account;
 import com.fxcore.ledger_transfer_service.entities.IdempotencyKey;
 import com.fxcore.ledger_transfer_service.entities.Transfer;
+import com.fxcore.ledger_transfer_service.events.RiskAssessmentRequestedEvent;
 import com.fxcore.ledger_transfer_service.exceptions.AccountAccessDeniedException;
 import com.fxcore.ledger_transfer_service.exceptions.IdempotencyConflictException;
 import com.fxcore.ledger_transfer_service.exceptions.InvalidTransferException;
@@ -40,6 +39,8 @@ public class TransferService {
     private final IdempotencyKeyRepository idempotencyKeyRepository;
 
     private final ObjectMapper objectMapper;
+
+    private final OutboxService outboxService;
 
     public Account getAccounts(UUID id) {
        return accountsRepository.findById(id)
@@ -121,6 +122,35 @@ public class TransferService {
         reserveFunds(sourceAccount, request.sourceAmount());
 
         Transfer savedTransfer = transferRepository.saveAndFlush(transfer);
+
+        UUID eventId = UUID.randomUUID();
+
+        String correlationId = savedTransfer.getId().toString();
+
+        RiskAssessmentRequestedEvent riskEvent =
+                new RiskAssessmentRequestedEvent(
+                        eventId,
+                        savedTransfer.getId(),
+                        ownerId,
+                        savedTransfer.getFromAccountId(),
+                        savedTransfer.getToAccountId(),
+                        savedTransfer.getSourceAmount(),
+                        savedTransfer.getSourceCurrency(),
+                        savedTransfer.getTargetAmount(),
+                        savedTransfer.getTargetCurrency(),
+                        savedTransfer.getFxRate(),
+                        OffsetDateTime.now()
+        );
+
+        outboxService.saveEvent(
+                eventId,
+                AggregateType.TRANSFER,
+                savedTransfer.getId(),
+                EventType.RISK_ASSESSMENT_REQUESTED,
+                riskEvent,
+                correlationId);
+
+
         TransferResponse response =  buildTransferResponse(savedTransfer);
 
         storeIdempotencyResponse(
