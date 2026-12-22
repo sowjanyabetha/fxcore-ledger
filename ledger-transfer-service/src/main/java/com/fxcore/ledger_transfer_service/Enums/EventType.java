@@ -1,0 +1,14 @@
+package com.fxcore.ledger_transfer_service.Enums;
+
+public enum EventType {
+
+    TRANSFER_INITIATED,
+    TRANSFER_SETTLED,
+    TRANSFER_REJECTED,
+    TRANSFER_REVERSED,
+
+    RISK_ASSESSMENT_REQUESTED,
+    RISK_ASSESSMENT_APPROVED,
+    RISK_ASSESSMENT_FLAGGED,
+    RISK_ASSESSMENT_REJECTED,
+}

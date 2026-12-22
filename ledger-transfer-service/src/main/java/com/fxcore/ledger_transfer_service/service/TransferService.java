@@ -1,12 +1,13 @@
 package com.fxcore.ledger_transfer_service.service;
 
-import com.fxcore.ledger_transfer_service.Enums.RiskStatus;
-import com.fxcore.ledger_transfer_service.Enums.TransferStatus;
+import com.fxcore.ledger_transfer_service.Enums.*;
 import com.fxcore.ledger_transfer_service.dtos.TransferRequest;
 import com.fxcore.ledger_transfer_service.dtos.TransferResponse;
 import com.fxcore.ledger_transfer_service.entities.Account;
 import com.fxcore.ledger_transfer_service.entities.IdempotencyKey;
 import com.fxcore.ledger_transfer_service.entities.Transfer;
+import com.fxcore.ledger_transfer_service.events.RiskAssessmentRequestedEvent;
+import com.fxcore.ledger_transfer_service.exceptions.AccountAccessDeniedException;
 import com.fxcore.ledger_transfer_service.exceptions.IdempotencyConflictException;
 import com.fxcore.ledger_transfer_service.exceptions.InvalidTransferException;
 import com.fxcore.ledger_transfer_service.exceptions.ResourceNotFoundException;
@@ -39,6 +40,8 @@ public class TransferService {
 
     private final ObjectMapper objectMapper;
 
+    private final OutboxService outboxService;
+
     public Account getAccounts(UUID id) {
        return accountsRepository.findById(id)
                .orElseThrow(() -> new ResourceNotFoundException("Account not found with id: " + id ));
@@ -47,7 +50,13 @@ public class TransferService {
 
     @Transactional
     public TransferResponse initiateTransfer(TransferRequest request, UUID ownerId) {
+
         validateRequest(request);
+
+        if (ownerId == null) {
+            throw new AccountAccessDeniedException(
+                    "Account owner identity is required");
+        }
 
         String key = request.idempotencyKey();
 
@@ -71,22 +80,78 @@ public class TransferService {
             );
         }
 
+        UUID fromAccountId = request.fromAccountId();
+        UUID toAccountId = request.toAccountId();
+
+        boolean sourceFirst = fromAccountId.compareTo(toAccountId) < 0;
+
+        UUID firstAccountId = sourceFirst
+                ? fromAccountId
+                : toAccountId;
+
+        UUID secondAccountId = sourceFirst
+                ? toAccountId
+                : fromAccountId;
+
+        Account firstAccount = accountsRepository
+                .findByIdForUpdate(firstAccountId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Account not found: " + firstAccountId));
+
+        Account secondAccount = accountsRepository
+                .findByIdForUpdate(secondAccountId)
+                .orElseThrow(() -> new ResourceNotFoundException(
+                        "Account not found: " + secondAccountId));
+
+       Account sourceAccount = sourceFirst
+               ? firstAccount
+               : secondAccount;
+
+        Account targetAccount = sourceFirst
+                ? secondAccount
+                : firstAccount;
+
+        validateSourceAccount(sourceAccount, request, ownerId);
+
+        validateTargetAccount(targetAccount, request);
+
+        validateAvailableBalance(sourceAccount, request.sourceAmount());
+
         Transfer transfer = createTransfer(request);
+
+        reserveFunds(sourceAccount, request.sourceAmount());
+
         Transfer savedTransfer = transferRepository.saveAndFlush(transfer);
-        TransferResponse response =  new TransferResponse(
-                savedTransfer.getId(),
-                savedTransfer.getFromAccountId(),
-                savedTransfer.getToAccountId(),
-                savedTransfer.getSourceAmount(),
-                savedTransfer.getSourceCurrency(),
-                savedTransfer.getTargetAmount(),
-                savedTransfer.getTargetCurrency(),
-                savedTransfer.getFxRate(),
-                savedTransfer.getStatus(),
-                savedTransfer.getRiskStatus(),
-                savedTransfer.getCreatedAt().toInstant(),
-                savedTransfer.getUpdatedAt().toInstant()
+
+        UUID eventId = UUID.randomUUID();
+
+        String correlationId = savedTransfer.getId().toString();
+
+        RiskAssessmentRequestedEvent riskEvent =
+                new RiskAssessmentRequestedEvent(
+                        eventId,
+                        savedTransfer.getId(),
+                        ownerId,
+                        savedTransfer.getFromAccountId(),
+                        savedTransfer.getToAccountId(),
+                        savedTransfer.getSourceAmount(),
+                        savedTransfer.getSourceCurrency(),
+                        savedTransfer.getTargetAmount(),
+                        savedTransfer.getTargetCurrency(),
+                        savedTransfer.getFxRate(),
+                        OffsetDateTime.now()
         );
+
+        outboxService.saveEvent(
+                eventId,
+                AggregateType.TRANSFER,
+                savedTransfer.getId(),
+                EventType.RISK_ASSESSMENT_REQUESTED,
+                riskEvent,
+                correlationId);
+
+
+        TransferResponse response =  buildTransferResponse(savedTransfer);
 
         storeIdempotencyResponse(
           key,
@@ -97,7 +162,23 @@ public class TransferService {
         return response;
     }
 
+    private void reserveFunds(Account sourceAccount, Long sourceAmount) {
+
+        long newAvailableBalance =
+                sourceAccount.getAvailableBalance() - sourceAmount;
+
+        long newReservedBalance =
+                Math.addExact(
+                        sourceAccount.getReservedBalance(),
+                        sourceAmount
+                );
+
+        sourceAccount.setAvailableBalance(newAvailableBalance);
+        sourceAccount.setReservedBalance(newReservedBalance);
+    }
+
     private Transfer createTransfer(TransferRequest request) {
+
         Long targetAmount = calculateTargetAmount(request, request.fxRate());
         Transfer transfer = new Transfer();
         transfer.setIdempotencyKey(request.idempotencyKey());
@@ -146,29 +227,119 @@ public class TransferService {
 
 
     private void validateRequest(TransferRequest request){
+
+        if (request == null) {
+            throw new InvalidTransferException(
+                    "Transfer request is required");
+        }
+
+        if (request.idempotencyKey() == null ||
+                request.idempotencyKey().isBlank() ||
+                request.idempotencyKey().length() > 120) {
+
+            throw new InvalidTransferException(
+                    "A valid idempotency key is required");
+        }
+
+        if (request.fromAccountId() == null ||
+                request.toAccountId() == null) {
+
+            throw new InvalidTransferException(
+                    "Source and target account IDs are required");
+        }
+
         if(request.fromAccountId().equals(request.toAccountId())){
             throw new InvalidTransferException("Source and destination accounts must be different");
+        }
+
+        if (request.sourceAmount() == null ||
+                request.sourceAmount() <= 0) {
+
+            throw new InvalidTransferException(
+                    "Source amount must be greater than zero");
         }
 
         validateCurrency(request.sourceCurrency());
         validateCurrency(request.targetCurrency());
 
-        if(request.sourceCurrency().equals(request.targetCurrency())){
-            if(request.fxRate() != null && request.fxRate().compareTo(BigDecimal.ONE) != 0){
-                throw new InvalidTransferException("FX rate must be 1 for same currency transfers");
-            }
-        } else{
-            if(request.fxRate() == null){
-                throw new InvalidTransferException(
-                        "FX rate is required for cross currency transfers"
-                );
-            }
+        if (request.fxRate() == null ||
+                request.fxRate().compareTo(BigDecimal.ZERO) <= 0) {
+
+            throw new InvalidTransferException(
+                    "FX rate must be greater than zero");
+        }
+
+        BigDecimal fxRate = request.fxRate().stripTrailingZeros();
+
+        if (fxRate.scale() > 8 ||
+                fxRate.precision() - fxRate.scale() > 11) {
+
+            throw new InvalidTransferException(
+                    "FX rate exceeds supported precision");
+        }
+
+        if (request.sourceCurrency().equals(request.targetCurrency())
+                && request.fxRate().compareTo(BigDecimal.ONE) != 0) {
+
+            throw new InvalidTransferException(
+                    "FX rate must be 1 for same currency transfers");
         }
 
     }
 
+    private void validateSourceAccount(
+            Account sourceAccount,
+            TransferRequest request,
+            UUID ownerId) {
+
+        if (!sourceAccount.getOwnerId().equals(ownerId)) {
+            throw new AccountAccessDeniedException(
+                    "You are not authorised to transfer funds from this account");
+        }
+
+        if (sourceAccount.getStatus() != AccountStatus.ACTIVE) {
+            throw new InvalidTransferException(
+                    "Source account must be active");
+        }
+
+        if (!sourceAccount.getCurrency().equals(request.sourceCurrency())) {
+            throw new InvalidTransferException(
+                    "Source account currency does not match request currency");
+        }
+    }
+
+    private void validateTargetAccount(
+            Account targetAccount,
+            TransferRequest request) {
+
+        if (targetAccount.getStatus() != AccountStatus.ACTIVE) {
+            throw new InvalidTransferException(
+                    "Target account must be active");
+        }
+
+        if (!targetAccount.getCurrency().equals(request.targetCurrency())) {
+            throw new InvalidTransferException(
+                    "Target account currency does not match request currency");
+        }
+    }
+
+    private void validateAvailableBalance(
+            Account sourceAccount,
+            Long sourceAmount) {
+
+        if (sourceAccount.getAvailableBalance() < sourceAmount) {
+            throw new InvalidTransferException(
+                    "Insufficient available balance");
+        }
+    }
 
     private void validateCurrency(String currencyCode){
+
+        if (currencyCode == null || currencyCode.isBlank()) {
+            throw new InvalidTransferException(
+                    "Currency code is required");
+        }
+
         Currency currency;
         try {
             currency = Currency.getInstance(currencyCode);
@@ -229,6 +400,25 @@ public class TransferService {
             );
         }
         return getStoredResponse(existingKey);
+    }
+
+
+    private TransferResponse buildTransferResponse(Transfer transfer) {
+
+        return new TransferResponse(
+                transfer.getId(),
+                transfer.getFromAccountId(),
+                transfer.getToAccountId(),
+                transfer.getSourceAmount(),
+                transfer.getSourceCurrency(),
+                transfer.getTargetAmount(),
+                transfer.getTargetCurrency(),
+                transfer.getFxRate(),
+                transfer.getStatus(),
+                transfer.getRiskStatus(),
+                transfer.getCreatedAt().toInstant(),
+                transfer.getUpdatedAt().toInstant()
+        );
     }
 
     private void storeIdempotencyResponse(String key,
