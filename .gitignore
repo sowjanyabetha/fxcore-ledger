@@ -33,3 +33,13 @@ Thumbs.db
 # Virtual machine crash logs
 hs_err_pid*
 replay_pid*
+
+# Terraform
+**/.terraform/*
+*.tfstate
+*.tfstate.*
+*.tfplan
+crash.log
+crash.*.log
+*.tfvars
+*.tfvars.json
