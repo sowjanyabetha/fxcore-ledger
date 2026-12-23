@@ -10,7 +10,7 @@ public record RiskAssessmentRequestedEvent(
         UUID ownerId,
         UUID fromAccountId,
         UUID toAccountId,
-        long SourceAmount,
+        long sourceAmount,
         String sourceCurrency,
         long targetAmount,
         String targetCurrency,
