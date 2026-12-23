@@ -11,8 +11,11 @@
 	<groupId>com.fxcore</groupId>
 	<artifactId>risk-service</artifactId>
 	<version>0.0.1-SNAPSHOT</version>
-	<name/>
-	<description/>
+	<name>risk-service</name>
+
+	<description>
+		Risk evaluation microservice for FXCore Ledger
+	</description>
 	<url/>
 	<licenses>
 		<license/>
